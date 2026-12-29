@@ -133,11 +133,13 @@ func (b *SharedPacketRewriteBackend) updateDestinationCIDRPolicy(policy dualStac
 	oldFlags := b.control.Flags
 	b.bypassIPv4CIDR = slices.Clone(ipv4)
 	b.bypassIPv6CIDR = slices.Clone(ipv6)
+	b.policy.sharedInitialBypass = dualStackCIDRPrefixes{ipv4, ipv6}.clone()
 	b.bypassIPv4Count = len(ipv4)
 	b.bypassIPv6Count = len(ipv6)
 	if err = b.updatePolicyFlagsLocked(); err != nil {
 		b.bypassIPv4CIDR = oldIPv4
 		b.bypassIPv6CIDR = oldIPv6
+		b.policy.sharedInitialBypass = dualStackCIDRPrefixes{oldIPv4, oldIPv6}.clone()
 		b.bypassIPv4Count = oldIPv4Count
 		b.bypassIPv6Count = oldIPv6Count
 		b.control.Flags = oldFlags
@@ -252,26 +254,36 @@ func rollbackSharedNetworkPolicyMaps(
 	return err
 }
 
-func (b *SharedPacketRewriteBackend) updatePolicyFlagsLocked() error {
+const sharedNetworkForceFlags = sharedPacketRewriteFlagForceInterceptIPv4 |
+	sharedPacketRewriteFlagForceInterceptIPv6
+
+func (b *SharedPacketRewriteBackend) applyPolicyFlagsToControlLocked() {
 	// Keep cache lookups enabled after policy removal so existing bypass flows
 	// retain their decision until the normal TCP/UDP cache lifetime ends.
 	bypassFlowCacheFlag := b.control.Flags & sharedPacketRewriteFlagBypassFlowCache
-	b.control.Flags &^= sharedNetworkPolicyFlags
+	b.control.Flags &^= sharedNetworkPolicyFlags | sharedNetworkForceFlags
 	vector := policyVector{
-		HostIPv4:         len(b.hostIPv4) != 0,
-		HostIPv6:         len(b.hostIPv6) != 0,
-		BypassIPv4:       b.bypassIPv4Count != 0,
-		BypassIPv6:       b.bypassIPv6Count != 0,
-		IncludeSource:    len(b.includeSourceIPv4) != 0 || len(b.includeSourceIPv6) != 0,
-		ExcludeSource:    len(b.excludeSourceIPv4) != 0 || len(b.excludeSourceIPv6) != 0,
-		IncludeSourceMAC: len(b.includeSourceMAC) != 0,
-		ExcludeSourceMAC: len(b.excludeSourceMAC) != 0,
-		BypassFlowCache:  bypassFlowCacheFlag != 0,
+		HostIPv4:           len(b.hostIPv4) != 0,
+		HostIPv6:           len(b.hostIPv6) != 0,
+		BypassIPv4:         b.bypassIPv4Count != 0,
+		BypassIPv6:         b.bypassIPv6Count != 0,
+		IncludeSource:      len(b.includeSourceIPv4) != 0 || len(b.includeSourceIPv6) != 0,
+		ExcludeSource:      len(b.excludeSourceIPv4) != 0 || len(b.excludeSourceIPv6) != 0,
+		IncludeSourceMAC:   len(b.includeSourceMAC) != 0,
+		ExcludeSourceMAC:   len(b.excludeSourceMAC) != 0,
+		BypassFlowCache:    bypassFlowCacheFlag != 0,
+		ForceInterceptIPv4: len(b.policy.sharedForce.ipv4) != 0,
+		ForceInterceptIPv6: len(b.policy.sharedForce.ipv6) != 0,
 	}
-	policyFlags := vector.sharedFlags() & sharedNetworkPolicyFlags
+	allFlags := vector.sharedFlags()
+	policyFlags := allFlags & sharedNetworkPolicyFlags
 	if sharedNetworkBypassFlowCacheRequired(policyFlags) {
 		policyFlags |= sharedPacketRewriteFlagBypassFlowCache
 	}
-	b.control.Flags |= policyFlags
+	b.control.Flags |= policyFlags | (allFlags & sharedNetworkForceFlags)
+}
+
+func (b *SharedPacketRewriteBackend) updatePolicyFlagsLocked() error {
+	b.applyPolicyFlagsToControlLocked()
 	return b.updateControl()
 }

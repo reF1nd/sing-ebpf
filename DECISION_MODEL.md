@@ -63,27 +63,43 @@ of that family are eligible. It is invalid on source or pass decisions.
 
 ## Runtime updates
 
-Static UID, source, port and force-intercept policy is supplied when preparing
-a backend. Changing these inputs requires replacing the backend.
+Startup-fixed inputs cannot change at runtime: local UID policy, shared default
+action (`Default`), and the effective ICMP echo-reply prefix set when an ICMP
+echo responder is attached. Changing those inputs requires replacing the
+backend.
 
-The destination-update methods replace only the destination **pass** set:
+Each data-plane backend exposes `UpdatePolicy(CompiledPolicy) (bool, error)` to
+apply a newly compiled runtime policy across its mutable dimensions (force
+CIDRs, destination pass CIDRs, destination ports, and — for shared backends —
+source CIDRs and source MACs) along with the corresponding control flags:
 
-| Backend | Method |
-| --- | --- |
-| Cgroup | `UpdateDestinationDecisions` |
-| Local socket assignment | `UpdateLocalDestinationDecisions` |
-| Shared socket assignment | `UpdateSharedDestinationDecisions` |
-| Shared packet rewrite | `UpdateDestinationDecisions` |
+| Backend | Full policy update | Destination-pass-only update |
+| --- | --- | --- |
+| Cgroup | `UpdatePolicy` | `UpdateDestinationDecisions` |
+| Local / shared TC | `UpdatePolicy` | `UpdateLocalDestinationDecisions` / `UpdateSharedDestinationDecisions` |
+| Shared packet rewrite | `UpdatePolicy` | `UpdateDestinationDecisions` |
 
-Supply the complete replacement set, including any static pass prefixes that
-must remain. Intercept entries are rejected. An empty set clears the mutable
-pass policy; it does not remove immutable force-intercept prefixes.
+Capacity limits enforced for runtime updates are 4096 unique `(protocol, port)`
+entries per port map, 4096 prefixes per source CIDR map, 1024 entries per
+source MAC map, and 65536 prefixes per destination/force CIDR map. On TC,
+enabling shared source MAC matching requires Ethernet framing on shared
+interfaces; callers must not enable MAC matching for raw-IP shared backends.
 
-The library checks capacity and LPM-update safety and performs rollback on
-failure. A failed internal rollback invalidates the backend and requires
-rebuilding it. A consumer updating several backends owns the transaction across
-those owners; one backend's successful update does not prove that the whole
-consumer policy has been applied.
+The destination-only methods remain supported and replace only the destination
+**pass** set: supply the complete replacement set, including any static pass
+prefixes that must remain. Intercept entries are rejected. An empty set clears
+the mutable pass policy; it does not remove force-intercept prefixes.
+
+`UpdatePolicy` performs in-place map updates under the backend mutex without
+reloading BPF programs: during an update across multiple maps, concurrent
+packets may briefly observe intermediate map states, and existing sockets,
+tokens, or flow-cache entries follow their existing lifetime rather than being
+flushed. The library checks immutability, capacity, and LPM-update safety
+before mutating maps and performs per-map LIFO reverse rollback on failure. A
+failed rollback invalidates the backend (`RequiresRebuild() == true`) and
+disables new interception until rebuilt. A consumer updating multiple backends
+owns coordination across those backends; one backend's successful update does
+not prove that the whole consumer policy has been applied.
 
 Topology/host-address reconciliation, listener registration and flow lifecycle
 operations are separate mechanism APIs, not general policy mutation.

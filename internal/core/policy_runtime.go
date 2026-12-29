@@ -150,6 +150,11 @@ func addForceMapOverrides(overrides map[string]mapSpecOverride, objectPrefix, ke
 	overrides[objectPrefix+"_force6"] = configuredPolicyMap(mapSpecOverride{name: kernelPrefix + "6", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv6)), 1), flags: bpfFlagNoPrealloc})
 }
 
+func addDynamicForceMapOverrides(overrides map[string]mapSpecOverride, objectPrefix, kernelPrefix string, prefixes dualStackCIDRPrefixes) {
+	overrides[objectPrefix+"_force4"] = configuredPolicyMap(mapSpecOverride{name: kernelPrefix + "4", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv4)), maxDestinationCIDRPolicyEntries), flags: bpfFlagNoPrealloc})
+	overrides[objectPrefix+"_force6"] = configuredPolicyMap(mapSpecOverride{name: kernelPrefix + "6", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(prefixes.ipv6)), maxDestinationCIDRPolicyEntries), flags: bpfFlagNoPrealloc})
+}
+
 type dualStackCIDRPrefixes struct {
 	ipv4 []netip.Prefix
 	ipv6 []netip.Prefix
@@ -190,44 +195,26 @@ func replaceDualStackCIDRPolicy(
 }
 
 func replaceCIDRPolicyMap(mapInstance *CiliumEBPF.Map, current, next []netip.Prefix) error {
-	additions, removals := destinationCIDRPolicyDelta(current, next)
-	if len(additions) == 0 && len(removals) == 0 {
-		return nil
+	var capacity uint32
+	if mapInstance != nil {
+		capacity = mapInstance.MaxEntries()
 	}
-	if mapInstance == nil {
-		return errBackendClosed
-	}
-	value := uint8(1)
-	added := make([]netip.Prefix, 0, len(additions))
-	processed, err := updateCIDRMapEntries(mapInstance, additions, bpfNoExist)
-	if processed > uint32(len(additions)) {
-		return E.New("invalid eBPF batch update count: ", processed)
-	}
-	added = append(added, additions[:processed]...)
-	if err != nil {
-		if !errors.Is(err, unix.EEXIST) && !errors.Is(err, CiliumEBPF.ErrKeyExist) {
-			return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, nil))
-		}
-		for _, prefix := range additions[processed:] {
-			err = updateCIDRMapEntry(mapInstance, prefix, &value, bpfNoExist)
-			if errors.Is(err, unix.EEXIST) || errors.Is(err, CiliumEBPF.ErrKeyExist) {
-				continue
-			}
-			if err != nil {
-				return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, nil))
-			}
-			added = append(added, prefix)
-		}
+	return replaceCIDRPolicyMapWithCapacity(mapInstance, current, next, capacity)
+}
+
+func deleteCIDRPolicyPrefixes(mapInstance *CiliumEBPF.Map, removals []netip.Prefix) ([]netip.Prefix, error) {
+	if len(removals) == 0 {
+		return nil, nil
 	}
 	removed := make([]netip.Prefix, 0, len(removals))
-	processed, err = deleteCIDRMapEntries(mapInstance, removals)
+	processed, err := deleteCIDRMapEntries(mapInstance, removals)
 	if processed > uint32(len(removals)) {
-		return E.New("invalid eBPF batch delete count: ", processed)
+		return removed, E.New("invalid eBPF batch delete count: ", processed)
 	}
 	removed = append(removed, removals[:processed]...)
 	if err != nil {
 		if !errors.Is(err, unix.ENOENT) && !errors.Is(err, CiliumEBPF.ErrKeyNotExist) {
-			return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, removed))
+			return removed, err
 		}
 		for _, prefix := range removals[processed:] {
 			err = deleteCIDRMapEntry(mapInstance, prefix)
@@ -235,10 +222,63 @@ func replaceCIDRPolicyMap(mapInstance *CiliumEBPF.Map, current, next []netip.Pre
 				continue
 			}
 			if err != nil {
-				return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, removed))
+				return removed, err
 			}
 			removed = append(removed, prefix)
 		}
+	}
+	return removed, nil
+}
+
+func replaceCIDRPolicyMapWithCapacity(mapInstance *CiliumEBPF.Map, current, next []netip.Prefix, capacity uint32) error {
+	additions, removals := destinationCIDRPolicyDelta(current, next)
+	if len(additions) == 0 && len(removals) == 0 {
+		return nil
+	}
+	if mapInstance == nil {
+		return errBackendClosed
+	}
+	preDeleteCount := 0
+	if capacity > 0 && len(current)+len(additions) > int(capacity) {
+		preDeleteCount = min(len(current)+len(additions)-int(capacity), len(removals))
+	}
+	preRemovals := removals[:preDeleteCount]
+	postRemovals := removals[preDeleteCount:]
+
+	preRemoved, err := deleteCIDRPolicyPrefixes(mapInstance, preRemovals)
+	if err != nil {
+		return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, nil, preRemoved))
+	}
+
+	value := uint8(1)
+	added := make([]netip.Prefix, 0, len(additions))
+	processed, err := updateCIDRMapEntries(mapInstance, additions, bpfNoExist)
+	if processed > uint32(len(additions)) {
+		return policyUpdateError(E.New("invalid eBPF batch update count: ", processed), rollbackCIDRPolicyMap(mapInstance, nil, preRemoved))
+	}
+	added = append(added, additions[:processed]...)
+	if err != nil {
+		if !errors.Is(err, unix.EEXIST) && !errors.Is(err, CiliumEBPF.ErrKeyExist) {
+			return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, preRemoved))
+		}
+		for _, prefix := range additions[processed:] {
+			err = updateCIDRMapEntry(mapInstance, prefix, &value, bpfNoExist)
+			if errors.Is(err, unix.EEXIST) || errors.Is(err, CiliumEBPF.ErrKeyExist) {
+				continue
+			}
+			if err != nil {
+				return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, preRemoved))
+			}
+			added = append(added, prefix)
+		}
+	}
+
+	postRemoved, err := deleteCIDRPolicyPrefixes(mapInstance, postRemovals)
+	if err != nil {
+		allRemoved := make([]netip.Prefix, 0, len(preRemoved)+len(postRemoved))
+		allRemoved = append(allRemoved, preRemoved...)
+		allRemoved = append(allRemoved, postRemoved...)
+		return policyUpdateError(err, rollbackCIDRPolicyMap(mapInstance, added, allRemoved))
 	}
 	return nil
 }
@@ -285,15 +325,15 @@ func deleteCIDRMapEntries(mapInstance *CiliumEBPF.Map, prefixes []netip.Prefix) 
 
 func rollbackCIDRPolicyMap(mapInstance *CiliumEBPF.Map, added, removed []netip.Prefix) error {
 	var rollbackErr error
-	value := uint8(1)
-	for _, prefix := range removed {
-		if err := updateCIDRMapEntry(mapInstance, prefix, &value, 0); err != nil {
-			rollbackErr = E.Errors(rollbackErr, err)
-		}
-	}
 	for _, prefix := range added {
 		if err := deleteCIDRMapEntry(mapInstance, prefix); err != nil &&
 			!errors.Is(err, unix.ENOENT) && !errors.Is(err, CiliumEBPF.ErrKeyNotExist) {
+			rollbackErr = E.Errors(rollbackErr, err)
+		}
+	}
+	value := uint8(1)
+	for _, prefix := range removed {
+		if err := updateCIDRMapEntry(mapInstance, prefix, &value, 0); err != nil {
 			rollbackErr = E.Errors(rollbackErr, err)
 		}
 	}
@@ -333,8 +373,8 @@ func populateSourceMACPolicy(mapInstance *CiliumEBPF.Map, addresses []MACAddress
 }
 
 func sourceMACMapCapacity(entries int) uint32 {
-	if entries <= 0 {
-		return 1
+	if entries <= maxSharedSourceMACPolicyEntries {
+		return maxSharedSourceMACPolicyEntries
 	}
 	return uint32(entries)
 }

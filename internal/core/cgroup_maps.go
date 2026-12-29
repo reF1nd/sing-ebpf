@@ -77,7 +77,7 @@ func prepareCgroupMaps(runtimeState *cgroupRuntime, capacity CgroupMapCapacity, 
 		"cgroup_udp_token_reverse": criticalRuntimeMap(mapSpecOverride{name: "sb_cg_token_rev", mapType: udpLayout.cleanupType, maxEntries: udpCapacity, flags: udpLayout.cleanupFlags}),
 		"cgroup_udp_flow":          runtimeCacheMap(mapSpecOverride{name: "sb_cg_flow", mapType: CiliumEBPF.LRUHash, maxEntries: udpLayout.flowCapacity}),
 		"cgroup_socket_bypass":     criticalRuntimeMap(mapSpecOverride{name: "sb_cg_sock_byp", mapType: CiliumEBPF.LRUHash, maxEntries: capacity.SocketBypass}),
-		"cgroup_bypass_port":       configuredPolicyMap(mapSpecOverride{name: "sb_cg_byp_port", mapType: CiliumEBPF.Hash, maxEntries: max(uint32(localPortEntries), 1), flags: bpfFlagNoPrealloc}),
+		"cgroup_bypass_port":       configuredPolicyMap(mapSpecOverride{name: "sb_cg_byp_port", mapType: CiliumEBPF.Hash, maxEntries: max(uint32(localPortEntries), TCPolicyPortCapacity), flags: bpfFlagNoPrealloc}),
 		"cgroup_uid_policy":        configuredPolicyMap(mapSpecOverride{name: "sb_cg_uid", mapType: CiliumEBPF.LPMTrie, maxEntries: uidCapacity, flags: bpfFlagNoPrealloc}),
 		"cgroup_bypass_ipv4":       configuredPolicyMap(mapSpecOverride{name: "sb_cg_bypass4", mapType: CiliumEBPF.LPMTrie, maxEntries: maxDestinationCIDRPolicyEntries, flags: bpfFlagNoPrealloc}),
 		"cgroup_bypass_ipv6":       configuredPolicyMap(mapSpecOverride{name: "sb_cg_bypass6", mapType: CiliumEBPF.LPMTrie, maxEntries: maxDestinationCIDRPolicyEntries, flags: bpfFlagNoPrealloc}),
@@ -106,7 +106,7 @@ func prepareCgroupMaps(runtimeState *cgroupRuntime, capacity CgroupMapCapacity, 
 		overrides["cgroup_tcp_peer"] = runtimeCacheMap(mapSpecOverride{name: "sb_cg_tcp_peer", mapType: CiliumEBPF.LRUHash, maxEntries: tcpCapacity})
 		overrides["cgroup_udp_peer"] = criticalRuntimeMap(mapSpecOverride{name: "sb_cg_peer", mapType: udpLayout.peerType, maxEntries: udpLayout.peerCapacity, flags: udpLayout.peerFlags})
 	}
-	addForceMapOverrides(overrides, "cgroup", "sb_cg_force", force)
+	addDynamicForceMapOverrides(overrides, "cgroup", "sb_cg_force", force)
 	if selfBypassMap != nil {
 		// The temporary object map is replaced by the shared owner below.
 		overrides["cgroup_socket_bypass"] = mapSpecOverride{

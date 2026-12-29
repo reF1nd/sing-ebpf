@@ -227,6 +227,14 @@ type TCBackend struct {
 	sharedBypassIPv6    []netip.Prefix
 	hostIPv4            [][4]byte
 	hostIPv6            [][16]byte
+	enableLocal         bool
+	enableShared        bool
+	localPortCap        uint32
+	sharedPortCap       uint32
+	sourceCIDRCap       uint32
+	sourceMACCap        uint32
+	policy              CompiledPolicy
+	policyOps           *policyMapOps
 	// icmpEchoReply is nil unless TCConfig.ICMPEchoReply was set; see
 	// tc_icmp_echo_reply.go. It is a standalone backend (ICMPEchoReplyBackend) rather
 	// than fields inline here because shared.data_plane: packet_rewrite hosts
@@ -293,6 +301,10 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		return nil, err
 	}
 	memlockErr := raiseMemlockLimit()
+	localPortCap := max(uint32(len(policy.localBypassPortEntries)), TCPolicyPortCapacity)
+	sharedPortCap := max(uint32(len(policy.sharedBypassPortEntries)), TCPolicyPortCapacity)
+	sourceCIDRCap := max(uint32(max(len(includeIPv4), len(includeIPv6), len(excludeIPv4), len(excludeIPv6))), maxSharedSourceCIDRPolicyEntries)
+	sourceMACCap := sourceMACMapCapacity(max(len(policy.includeSourceMAC), len(policy.excludeSourceMAC)))
 	mapOverrides := map[string]mapSpecOverride{
 		"tc_control":             {name: "sb_tc_ctl", mapType: CiliumEBPF.Array, maxEntries: 1},
 		"tc_bypass_marks":        {name: "sb_tc_byp_mark", mapType: CiliumEBPF.Array, maxEntries: 1},
@@ -306,19 +318,19 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		"tc_local_bypass_ipv6":   {name: "sb_tc_lbypass6", mapType: CiliumEBPF.LPMTrie, maxEntries: maxDestinationCIDRPolicyEntries, flags: bpfFlagNoPrealloc},
 		"tc_shared_bypass_ipv4":  {name: "sb_tc_sbypass4", mapType: CiliumEBPF.LPMTrie, maxEntries: maxDestinationCIDRPolicyEntries, flags: bpfFlagNoPrealloc},
 		"tc_shared_bypass_ipv6":  {name: "sb_tc_sbypass6", mapType: CiliumEBPF.LPMTrie, maxEntries: maxDestinationCIDRPolicyEntries, flags: bpfFlagNoPrealloc},
-		"tc_include_source_ipv4": {name: "sb_tc_insrc4", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(includeIPv4)), 1), flags: bpfFlagNoPrealloc},
-		"tc_include_source_ipv6": {name: "sb_tc_insrc6", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(includeIPv6)), 1), flags: bpfFlagNoPrealloc},
-		"tc_exclude_source_ipv4": {name: "sb_tc_exsrc4", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(excludeIPv4)), 1), flags: bpfFlagNoPrealloc},
-		"tc_exclude_source_ipv6": {name: "sb_tc_exsrc6", mapType: CiliumEBPF.LPMTrie, maxEntries: max(uint32(len(excludeIPv6)), 1), flags: bpfFlagNoPrealloc},
-		"tc_include_source_mac":  {name: "sb_tc_insmac", mapType: CiliumEBPF.Hash, maxEntries: sourceMACMapCapacity(len(policy.includeSourceMAC))},
-		"tc_exclude_source_mac":  {name: "sb_tc_exsmac", mapType: CiliumEBPF.Hash, maxEntries: sourceMACMapCapacity(len(policy.excludeSourceMAC))},
+		"tc_include_source_ipv4": {name: "sb_tc_insrc4", mapType: CiliumEBPF.LPMTrie, maxEntries: sourceCIDRCap, flags: bpfFlagNoPrealloc},
+		"tc_include_source_ipv6": {name: "sb_tc_insrc6", mapType: CiliumEBPF.LPMTrie, maxEntries: sourceCIDRCap, flags: bpfFlagNoPrealloc},
+		"tc_exclude_source_ipv4": {name: "sb_tc_exsrc4", mapType: CiliumEBPF.LPMTrie, maxEntries: sourceCIDRCap, flags: bpfFlagNoPrealloc},
+		"tc_exclude_source_ipv6": {name: "sb_tc_exsrc6", mapType: CiliumEBPF.LPMTrie, maxEntries: sourceCIDRCap, flags: bpfFlagNoPrealloc},
+		"tc_include_source_mac":  {name: "sb_tc_insmac", mapType: CiliumEBPF.Hash, maxEntries: sourceMACCap, flags: bpfFlagNoPrealloc},
+		"tc_exclude_source_mac":  {name: "sb_tc_exsmac", mapType: CiliumEBPF.Hash, maxEntries: sourceMACCap, flags: bpfFlagNoPrealloc},
 		"tc_host_ipv4":           {name: "sb_tc_host4", mapType: CiliumEBPF.Hash, maxEntries: maxHostAddressPolicyEntries, flags: bpfFlagNoPrealloc},
 		"tc_host_ipv6":           {name: "sb_tc_host6", mapType: CiliumEBPF.Hash, maxEntries: maxHostAddressPolicyEntries, flags: bpfFlagNoPrealloc},
-		"tc_local_bypass_port":   {name: "sb_tc_lport", mapType: CiliumEBPF.Hash, maxEntries: max(uint32(len(policy.localBypassPortEntries)), 1), flags: bpfFlagNoPrealloc},
-		"tc_shared_bypass_port":  {name: "sb_tc_sport", mapType: CiliumEBPF.Hash, maxEntries: max(uint32(len(policy.sharedBypassPortEntries)), 1), flags: bpfFlagNoPrealloc},
+		"tc_local_bypass_port":   {name: "sb_tc_lport", mapType: CiliumEBPF.Hash, maxEntries: localPortCap, flags: bpfFlagNoPrealloc},
+		"tc_shared_bypass_port":  {name: "sb_tc_sport", mapType: CiliumEBPF.Hash, maxEntries: sharedPortCap, flags: bpfFlagNoPrealloc},
 	}
-	addForceMapOverrides(mapOverrides, "tc_local", "sb_tc_lforce", policy.localForce)
-	addForceMapOverrides(mapOverrides, "tc_shared", "sb_tc_sforce", policy.sharedForce)
+	addDynamicForceMapOverrides(mapOverrides, "tc_local", "sb_tc_lforce", policy.localForce)
+	addDynamicForceMapOverrides(mapOverrides, "tc_shared", "sb_tc_sforce", policy.sharedForce)
 	setMapMetadata(mapOverrides, mapMetadata{category: MapCategoryConfiguredPolicy},
 		"tc_bypass_marks", "tc_uid_policy", "tc_local_bypass_ipv4", "tc_local_bypass_ipv6",
 		"tc_shared_bypass_ipv4", "tc_shared_bypass_ipv6", "tc_include_source_ipv4",
@@ -451,6 +463,13 @@ func prepareTC(config TCConfig, forceLegacyTCP bool) (*TCBackend, error) {
 		bypassIPv6:       slices.Clone(policy.localInitialBypass.ipv6),
 		sharedBypassIPv4: slices.Clone(policy.sharedInitialBypass.ipv4),
 		sharedBypassIPv6: slices.Clone(policy.sharedInitialBypass.ipv6),
+		enableLocal:      config.EnableLocal,
+		enableShared:     config.EnableShared,
+		localPortCap:     localPortCap,
+		sharedPortCap:    sharedPortCap,
+		sourceCIDRCap:    sourceCIDRCap,
+		sourceMACCap:     sourceMACCap,
+		policy:           policy.clone(),
 	}
 	// From here, backend owns maps and loadedPrograms: giving up on either of the
 	// steps below has to close it rather than just returning the step's error, or
@@ -1152,9 +1171,11 @@ func (b *TCBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes, sh
 	if shared {
 		b.sharedBypassIPv4 = slices.Clone(policy.ipv4)
 		b.sharedBypassIPv6 = slices.Clone(policy.ipv6)
+		b.policy.sharedInitialBypass = policy.clone()
 	} else {
 		b.bypassIPv4 = slices.Clone(policy.ipv4)
 		b.bypassIPv6 = slices.Clone(policy.ipv6)
+		b.policy.localInitialBypass = policy.clone()
 	}
 	if len(policy.ipv4) > 0 {
 		b.control.Flags |= flagIPv4
@@ -1190,8 +1211,10 @@ func (b *TCBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes, sh
 		}
 		if shared {
 			b.sharedBypassIPv4, b.sharedBypassIPv6 = previousIPv4, previousIPv6
+			b.policy.sharedInitialBypass = dualStackCIDRPrefixes{previousIPv4, previousIPv6}.clone()
 		} else {
 			b.bypassIPv4, b.bypassIPv6 = previousIPv4, previousIPv6
+			b.policy.localInitialBypass = dualStackCIDRPrefixes{previousIPv4, previousIPv6}.clone()
 		}
 		b.control.Flags = previousFlags
 		return false, err
@@ -1482,5 +1505,6 @@ func (b *TCBackend) Close() error {
 	b.sharedBypassIPv6 = nil
 	b.hostIPv4 = nil
 	b.hostIPv6 = nil
+	b.policy = CompiledPolicy{}
 	return closeErr
 }

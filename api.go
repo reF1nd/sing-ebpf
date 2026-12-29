@@ -123,6 +123,9 @@ const (
 	CompactSelfBypassSocketCapacity          = core.CompactSelfBypassSocketCapacity
 	CompactTCAssignmentCapacity              = core.CompactTCAssignmentCapacity
 	TCPolicyPortCapacity                     = core.TCPolicyPortCapacity
+	MaxSourceCIDRPolicyEntries               = core.MaxSourceCIDRPolicyEntries
+	MaxSourceMACPolicyEntries                = core.MaxSourceMACPolicyEntries
+	MaxDestinationCIDRPolicyEntries          = core.MaxDestinationCIDRPolicyEntries
 	MaxConfigurableMapCapacity               = core.MaxConfigurableMapCapacity
 	MapCategoryRuntime                       = core.MapCategoryRuntime
 	MapCategoryConfiguredPolicy              = core.MapCategoryConfiguredPolicy
@@ -173,6 +176,9 @@ var ErrCgroupHookOccupied = core.ErrCgroupHookOccupied
 var (
 	ErrTCAssignmentNotFound = core.ErrTCAssignmentNotFound
 	ErrTCAssignmentStale    = core.ErrTCAssignmentStale
+	ErrImmutablePolicy      = core.ErrImmutablePolicy
+	ErrPolicyCapacity       = core.ErrPolicyCapacity
+	ErrUnsupportedPolicy    = core.ErrUnsupportedPolicy
 )
 
 type SelfBypass struct {
@@ -493,6 +499,20 @@ func (b *TCBackend) UpdateSharedDestinationDecisions(decisions []CIDRDecision) (
 	}
 	return backend.UpdateSharedDestinationDecisions(decisions)
 }
+
+// UpdatePolicy applies a newly compiled runtime policy across all mutable TC
+// policy maps and control flags with LIFO reverse rollback on failure.
+// Enabling shared source MAC matching requires Ethernet framing on shared
+// interfaces; raw-IP shared interfaces bypass shared selection when MAC flags
+// are active, so callers must enforce framing eligibility before updating MAC
+// policy.
+func (b *TCBackend) UpdatePolicy(policy CompiledPolicy) (bool, error) {
+	backend := core.UnwrapTCBackend(b)
+	if backend == nil {
+		return false, errors.New("uninitialized TC eBPF backend")
+	}
+	return backend.UpdatePolicy(policy)
+}
 func (b *TCBackend) TCPListenerLookupMode() string {
 	return core.UnwrapTCBackend(b).TCPListenerLookupMode()
 }
@@ -608,6 +628,17 @@ func (b *SharedPacketRewriteBackend) UpdateDestinationDecisions(decisions []CIDR
 	}
 	return backend.UpdateDestinationDecisions(decisions)
 }
+
+// UpdatePolicy applies a newly compiled runtime policy across all mutable
+// shared packet-rewrite policy maps and control flags with reverse rollback on
+// failure.
+func (b *SharedPacketRewriteBackend) UpdatePolicy(policy CompiledPolicy) (bool, error) {
+	backend := core.UnwrapSharedPacketRewriteBackend(b)
+	if backend == nil {
+		return false, errors.New("uninitialized shared packet-rewrite eBPF backend")
+	}
+	return backend.UpdatePolicy(policy)
+}
 func (b *SharedPacketRewriteBackend) BypassCIDRCount() (int, int) {
 	return core.UnwrapSharedPacketRewriteBackend(b).BypassCIDRCount()
 }
@@ -714,7 +745,6 @@ func ReclaimCgroup(cgroupPath string) error { return core.ReclaimCgroup(cgroupPa
 // closing. Routes a live set uses or adopted, and local routes sing-ebpf did not
 // install, are never touched.
 func ReclaimRedirectRoutes() error { return core.ReclaimRedirectRoutes() }
-
 
 func ClassifyTCLinkFraming(encapsulation string, hardwareType int) TCLinkFraming {
 	return core.ClassifyTCLinkFraming(encapsulation, hardwareType)

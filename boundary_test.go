@@ -106,4 +106,13 @@ func TestZeroTCBackendPolicyUpdateReturnsError(t *testing.T) {
 	if _, err := backend.UpdateLocalDestinationDecisions(nil); err == nil {
 		t.Fatal("zero TC backend policy update unexpectedly succeeded")
 	}
+	if _, err := backend.UpdatePolicy(CompiledPolicy{}); err == nil {
+		t.Fatal("zero TC backend UpdatePolicy unexpectedly succeeded")
+	}
+	if _, err := new(SharedPacketRewriteBackend).UpdatePolicy(CompiledPolicy{}); err == nil {
+		t.Fatal("zero shared backend UpdatePolicy unexpectedly succeeded")
+	}
+	if _, err := new(CgroupBackend).UpdatePolicy(CompiledPolicy{}); err == nil {
+		t.Fatal("zero cgroup backend UpdatePolicy unexpectedly succeeded")
+	}
 }

@@ -180,3 +180,34 @@ func canonicalizeMACAddresses(addresses []MACAddress) []MACAddress {
 	})
 	return slices.Compact(addresses)
 }
+
+func (p CompiledPolicy) clone() CompiledPolicy {
+	return CompiledPolicy{
+		uidEntries:              slices.Clone(p.uidEntries),
+		uidDefaultBypass:        p.uidDefaultBypass,
+		sharedDefaultBypass:     p.sharedDefaultBypass,
+		localForce:              p.localForce.clone(),
+		sharedForce:             p.sharedForce.clone(),
+		localEchoReply:          p.localEchoReply.clone(),
+		sharedEchoReply:         p.sharedEchoReply.clone(),
+		includeSource:           p.includeSource.clone(),
+		excludeSource:           p.excludeSource.clone(),
+		includeSourceMAC:        slices.Clone(p.includeSourceMAC),
+		excludeSourceMAC:        slices.Clone(p.excludeSourceMAC),
+		localBypassPortEntries:  slices.Clone(p.localBypassPortEntries),
+		sharedBypassPortEntries: slices.Clone(p.sharedBypassPortEntries),
+		localInitialBypass:      p.localInitialBypass.clone(),
+		sharedInitialBypass:     p.sharedInitialBypass.clone(),
+	}
+}
+
+func (p dualStackCIDRPrefixes) clone() dualStackCIDRPrefixes {
+	return dualStackCIDRPrefixes{
+		ipv4: slices.Clone(p.ipv4),
+		ipv6: slices.Clone(p.ipv6),
+	}
+}
+
+func (p dualStackCIDRPrefixes) equal(other dualStackCIDRPrefixes) bool {
+	return slices.Equal(p.ipv4, other.ipv4) && slices.Equal(p.ipv6, other.ipv6)
+}

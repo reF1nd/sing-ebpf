@@ -80,6 +80,7 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 	previousIPv4Flag, previousIPv6Flag := b.runtime.bypass_ipv4_policy, b.runtime.bypass_ipv6_policy
 	b.bypassIPv4CIDR = slices.Clone(policy.ipv4)
 	b.bypassIPv6CIDR = slices.Clone(policy.ipv6)
+	b.policy.localInitialBypass = policy.clone()
 	b.runtime.bypass_ipv4_policy = len(policy.ipv4) > 0
 	b.runtime.bypass_ipv6_policy = len(policy.ipv6) > 0
 	if err = b.updateCgroupControl(b.listenerPort); err != nil {
@@ -97,6 +98,7 @@ func (b *CgroupBackend) updateDestinationCIDRPolicy(policy dualStackCIDRPrefixes
 			return false, b.invalidateLocked("bypass CIDR policy", policyUpdateError(err, restoreErr))
 		}
 		b.bypassIPv4CIDR, b.bypassIPv6CIDR = previousIPv4, previousIPv6
+		b.policy.localInitialBypass = dualStackCIDRPrefixes{previousIPv4, previousIPv6}.clone()
 		b.runtime.bypass_ipv4_policy, b.runtime.bypass_ipv6_policy = previousIPv4Flag, previousIPv6Flag
 		return false, err
 	}

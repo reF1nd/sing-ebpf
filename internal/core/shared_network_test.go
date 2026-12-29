@@ -94,9 +94,10 @@ func TestSharedNetworkABI(t *testing.T) {
 
 func TestSharedSourceMACMapCapacity(t *testing.T) {
 	for entries, expected := range map[int]uint32{
-		0: 1,
-		1: 1,
-		8: 8,
+		0:    maxSharedSourceMACPolicyEntries,
+		1:    maxSharedSourceMACPolicyEntries,
+		8:    maxSharedSourceMACPolicyEntries,
+		2048: 2048,
 	} {
 		if capacity := sharedSourceMACMapCapacity(entries); capacity != expected {
 			t.Fatalf("unexpected source MAC map capacity for %d entries: %d", entries, capacity)

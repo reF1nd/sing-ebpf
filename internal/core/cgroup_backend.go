@@ -147,6 +147,9 @@ type CgroupBackend struct {
 	selfBypass             *SelfBypass
 	selfBypassTGID         uint32
 	bypassMarks            []MarkMatch
+	portCapacity           uint32
+	policy                 CompiledPolicy
+	policyOps              *policyMapOps
 }
 
 func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
@@ -342,6 +345,8 @@ func PrepareCgroup(config CgroupConfig) (*CgroupBackend, error) {
 		selfBypassTGID:      config.selfBypassTGID,
 		bypassIPv4CIDR:      slices.Clone(policy.localInitialBypass.ipv4),
 		bypassIPv6CIDR:      slices.Clone(policy.localInitialBypass.ipv6),
+		portCapacity:        max(uint32(len(policy.localBypassPortEntries)), TCPolicyPortCapacity),
+		policy:              policy.clone(),
 	}
 	runtimeState.direct_tgid = config.selfBypassTGID != 0
 	if err = populateCompiledPolicyMaps(policyMapTargets{

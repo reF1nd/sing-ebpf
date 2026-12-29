@@ -44,6 +44,7 @@ func (b *CgroupBackend) Close() error {
 	b.bypassIPv6CIDR = nil
 	b.hostIPv4 = nil
 	b.hostIPv6 = nil
+	b.policy = CompiledPolicy{}
 	b.listenerPort = 0
 	b.recovery.reset()
 	return closeErr

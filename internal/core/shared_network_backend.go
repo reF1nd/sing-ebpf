@@ -79,6 +79,10 @@ type SharedPacketRewriteBackend struct {
 	excludeSourceIPv6   []netip.Prefix
 	includeSourceMAC    []MACAddress
 	excludeSourceMAC    []MACAddress
+	portCapacity        uint32
+	sourceMACCap        uint32
+	policy              CompiledPolicy
+	policyOps           *policyMapOps
 	// icmpEchoReply is nil unless SharedPacketRewriteConfig.ICMPEchoReply was set;
 	// see icmp_echo_reply_backend.go and tc_icmp_echo_reply.go's TCBackend analog.
 	icmpEchoReply *ICMPEchoReplyBackend
@@ -183,6 +187,9 @@ func PrepareSharedPacketRewrite(config SharedPacketRewriteConfig) (*SharedPacket
 		bypassIPv4MapFD: bypassIPv4MapFD,
 		bypassIPv6MapFD: bypassIPv6MapFD,
 		flowWake:        make(chan struct{}, 1),
+		portCapacity:    max(uint32(len(policy.sharedBypassPortEntries)), TCPolicyPortCapacity),
+		sourceMACCap:    sharedSourceMACMapCapacity(max(len(policy.includeSourceMAC), len(policy.excludeSourceMAC))),
+		policy:          policy.clone(),
 	}
 	backend.control.ListenerPort = config.ListenerPort
 	backend.control.UDPTimeoutSeconds = udpTimeoutSeconds
@@ -269,12 +276,12 @@ func prepareSharedNetworkRuntime(
 		"shared_include_source_ipv6": {name: "sb_sh_inc6", mapType: CiliumEBPF.LPMTrie, maxEntries: maxSharedSourceCIDRPolicyEntries, flags: bpfFlagNoPrealloc},
 		"shared_exclude_source_ipv4": {name: "sb_sh_exc4", mapType: CiliumEBPF.LPMTrie, maxEntries: maxSharedSourceCIDRPolicyEntries, flags: bpfFlagNoPrealloc},
 		"shared_exclude_source_ipv6": {name: "sb_sh_exc6", mapType: CiliumEBPF.LPMTrie, maxEntries: maxSharedSourceCIDRPolicyEntries, flags: bpfFlagNoPrealloc},
-		"shared_include_source_mac":  {name: "sb_sh_inmac", mapType: CiliumEBPF.Hash, maxEntries: sharedSourceMACMapCapacity(includeSourceMACEntries)},
-		"shared_exclude_source_mac":  {name: "sb_sh_exmac", mapType: CiliumEBPF.Hash, maxEntries: sharedSourceMACMapCapacity(excludeSourceMACEntries)},
-		"shared_bypass_port":         {name: "sb_sh_port", mapType: CiliumEBPF.Hash, maxEntries: max(uint32(bypassPortEntries), 1), flags: bpfFlagNoPrealloc},
+		"shared_include_source_mac":  {name: "sb_sh_inmac", mapType: CiliumEBPF.Hash, maxEntries: sharedSourceMACMapCapacity(includeSourceMACEntries), flags: bpfFlagNoPrealloc},
+		"shared_exclude_source_mac":  {name: "sb_sh_exmac", mapType: CiliumEBPF.Hash, maxEntries: sharedSourceMACMapCapacity(excludeSourceMACEntries), flags: bpfFlagNoPrealloc},
+		"shared_bypass_port":         {name: "sb_sh_port", mapType: CiliumEBPF.Hash, maxEntries: max(uint32(bypassPortEntries), TCPolicyPortCapacity), flags: bpfFlagNoPrealloc},
 		"shared_scratch":             {name: "sb_sh_scratch", mapType: CiliumEBPF.PerCPUArray, maxEntries: 1},
 	}
-	addForceMapOverrides(overrides, "shared", "sb_sh_force", force)
+	addDynamicForceMapOverrides(overrides, "shared", "sb_sh_force", force)
 	setMapMetadata(overrides, mapMetadata{category: MapCategoryConfiguredPolicy},
 		"shared_host_ipv4", "shared_host_ipv6", "shared_include_source_ipv4", "shared_include_source_ipv6",
 		"shared_exclude_source_ipv4", "shared_exclude_source_ipv6", "shared_include_source_mac",
@@ -335,8 +342,8 @@ func prepareSharedNetworkRuntime(
 }
 
 func sharedSourceMACMapCapacity(entries int) uint32 {
-	if entries <= 0 {
-		return 1
+	if entries <= maxSharedSourceMACPolicyEntries {
+		return maxSharedSourceMACPolicyEntries
 	}
 	return uint32(entries)
 }
@@ -535,6 +542,7 @@ func (b *SharedPacketRewriteBackend) Close() error {
 	b.excludeSourceIPv6 = nil
 	b.includeSourceMAC = nil
 	b.excludeSourceMAC = nil
+	b.policy = CompiledPolicy{}
 	b.flowAccess.Lock()
 	clear(b.flows)
 	b.flows = nil
